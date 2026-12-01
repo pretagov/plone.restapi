@@ -1,12 +1,14 @@
 from datetime import date
 from decimal import Decimal
 from plone.app.multilingual.dx import directives
+from plone.app.multilingual.dx.interfaces import ILanguageIndependentField
 from plone.app.textfield import RichText
 from plone.app.textfield.value import RichTextValue
 from plone.autoform import directives as form
 from plone.dexterity.fti import DexterityFTI
 from plone.restapi.serializer.converters import json_compatible
 from plone.restapi.testing import PLONE_RESTAPI_DX_INTEGRATION_TESTING
+from plone.restapi.testing import PLONE_RESTAPI_DX_PAM_INTEGRATION_TESTING
 from plone.restapi.types.interfaces import IJsonSchemaProvider
 from plone.restapi.types.utils import get_fieldsets
 from plone.restapi.types.utils import get_jsonschema_for_fti
@@ -20,6 +22,7 @@ from unittest import TestCase
 from z3c.form.browser.text import TextWidget
 from zope import schema
 from zope.component import getMultiAdapter
+from zope.interface import alsoProvides
 from zope.interface import provider
 from zope.schema.interfaces import IContextAwareDefaultFactory
 from zope.schema.vocabulary import SimpleTerm
@@ -62,6 +65,37 @@ class ITaggedValuesSchema(model.Schema):
     test_language_independent_field = schema.TextLine(
         required=False,
     )
+
+
+class IMarkedFieldSchema(model.Schema):
+    """A field marked language independent the way plone.app.multilingual
+    marks fields itself: with the ILanguageIndependentField marker only, and
+    no `languageindependent` directive."""
+
+    marked_field = schema.TextLine(title="Marked", required=False)
+
+    unmarked_field = schema.TextLine(title="Unmarked", required=False)
+
+
+alsoProvides(IMarkedFieldSchema["marked_field"], ILanguageIndependentField)
+
+
+LINGUA_MODEL = """\
+<model xmlns="http://namespaces.plone.org/supermodel/schema"
+       xmlns:lingua="http://namespaces.plone.org/supermodel/lingua">
+  <schema>
+    <field name="xml_independent_field" type="zope.schema.TextLine"
+           lingua:independent="true">
+      <title>Language independent, from the model</title>
+      <required>False</required>
+    </field>
+    <field name="xml_plain_field" type="zope.schema.TextLine">
+      <title>Translatable, from the model</title>
+      <required>False</required>
+    </field>
+  </schema>
+</model>
+"""
 
 
 class TestJsonSchemaUtils(TestCase):
@@ -216,6 +250,71 @@ class TestTaggedValuesJsonSchemaUtils(TestCase):
                 "multilingual_options"
             ]
         )
+
+
+class TestLanguageIndependentFieldsJsonSchema(TestCase):
+    """plone.app.multilingual treats a field as language independent when it
+    provides ILanguageIndependentField: that is what its translation cloner
+    copies, and what it syncs when the source is modified. The JSON schema
+    reports every such field, however it was marked, not only those marked
+    with the `languageindependent` directive."""
+
+    layer = PLONE_RESTAPI_DX_PAM_INTEGRATION_TESTING
+
+    def setUp(self):
+        self.portal = self.layer["portal"]
+        self.request = self.layer["request"]
+        ttool = getToolByName(self.portal, "portal_types")
+
+        fti = DexterityFTI("MarkedDocument")
+        ttool._setObject("MarkedDocument", fti)
+        fti.klass = "plone.dexterity.content.Item"
+        fti.schema = "plone.restapi.tests.test_types.IMarkedFieldSchema"
+
+        fti = DexterityFTI("ModelDocument")
+        ttool._setObject("ModelDocument", fti)
+        fti.klass = "plone.dexterity.content.Item"
+        fti.model_source = LINGUA_MODEL
+
+    def properties(self, portal_type):
+        return get_jsonschema_for_portal_type(portal_type, self.portal, self.request)[
+            "properties"
+        ]
+
+    def assertLanguageIndependent(self, properties, field_name):
+        self.assertEqual(
+            {"language_independent": True},
+            properties[field_name].get("multilingual_options"),
+            f"{field_name} should be reported as language independent",
+        )
+
+    def test_field_with_marker_only(self):
+        self.assertLanguageIndependent(
+            self.properties("MarkedDocument"), "marked_field"
+        )
+
+    def test_model_field_with_lingua_independent(self):
+        self.assertLanguageIndependent(
+            self.properties("ModelDocument"), "xml_independent_field"
+        )
+
+    def test_event_dates_marked_by_multilingual(self):
+        # plone.app.multilingual.dx.languageindependent marks these fields of
+        # the Event behavior.
+        properties = self.properties("Event")
+        for field_name in ("start", "end", "whole_day", "open_end"):
+            self.assertLanguageIndependent(properties, field_name)
+
+    def test_unmarked_fields_are_not_reported(self):
+        self.assertNotIn(
+            "multilingual_options",
+            self.properties("MarkedDocument")["unmarked_field"],
+        )
+        self.assertNotIn(
+            "multilingual_options",
+            self.properties("ModelDocument")["xml_plain_field"],
+        )
+        self.assertNotIn("multilingual_options", self.properties("Event")["title"])
 
 
 class TestJsonSchemaProviders(TestCase):

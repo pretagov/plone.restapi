@@ -59,6 +59,7 @@ from zope.schema.interfaces import RequiredMissing
 from zope.schema.interfaces import ValidationError
 
 if HAS_MULTILINGUAL:
+    from plone.app.multilingual.dx.interfaces import ILanguageIndependentField
     from plone.app.multilingual.dx.interfaces import MULTILINGUAL_KEY
 
 _marker = []  # Create a new marker object.
@@ -394,6 +395,13 @@ def get_multilingual_directives(schemas):
     for schema in schemas:
         if not schema:
             continue
+        # plone.app.multilingual treats a field as language independent when
+        # it provides ILanguageIndependentField, however it was marked: the
+        # directive, the model's lingua:independent, the schema editor, or
+        # alsoProvides. Only the directive also sets the tagged value below.
+        for field_name, field in getFieldsInOrder(schema):
+            if ILanguageIndependentField.providedBy(field):
+                params[field_name] = {"language_independent": True}
         tagged_values = mergedTaggedValueList(schema, MULTILINGUAL_KEY)
         result = {field_name: value for _, field_name, value in tagged_values}
 

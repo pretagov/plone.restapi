@@ -1,0 +1,1 @@
+`@types` reports every field that plone.app.multilingual treats as language independent in `multilingual_options`, including those marked with `lingua:independent` in a model, in the schema editor, or by plone.app.multilingual itself (the Event dates), not only those with the `languageindependent` directive. [JeffersonBledsoe]
