@@ -1,0 +1,1 @@
+Creating a translation with `translation_of` copies the source's language-independent fields, as plone.app.multilingual's own add form does: a required one can be left out, values posted for them are ignored, and a language-independent file is shared with the source instead of being lost. [JeffersonBledsoe]
