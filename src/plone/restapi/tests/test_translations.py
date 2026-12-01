@@ -1,21 +1,43 @@
 from plone import api
+from plone.app.contenttypes.interfaces import IFile
+from plone.app.multilingual.dx.interfaces import ILanguageIndependentField
 from plone.app.multilingual.interfaces import IPloneAppMultilingualInstalled
 from plone.app.multilingual.interfaces import ITranslationManager
 from plone.app.testing import login
 from plone.app.testing import SITE_OWNER_NAME
 from plone.app.testing import SITE_OWNER_PASSWORD
+from plone.dexterity.fti import DexterityFTI
 from plone.dexterity.utils import createContentInContainer
+from plone.namedfile.file import NamedBlobFile
 from plone.restapi import HAS_MULTILINGUAL
 from plone.restapi.bbb import ILanguage
 from plone.restapi.testing import PLONE_RESTAPI_DX_FUNCTIONAL_TESTING
 from plone.restapi.testing import PLONE_RESTAPI_DX_PAM_FUNCTIONAL_TESTING
 from plone.restapi.testing import PLONE_RESTAPI_DX_PAM_INTEGRATION_TESTING
+from plone.supermodel import model
+from zope import schema
 from zope.component import getMultiAdapter
 from zope.interface import alsoProvides
+from zope.interface import noLongerProvides
 
 import requests
 import transaction
 import unittest
+
+
+class ISharedFieldsSchema(model.Schema):
+    """Two language-independent fields, one of them required, and one that
+    each translation has its own value for."""
+
+    shared_text = schema.TextLine(title="Shared", required=False)
+
+    shared_required = schema.TextLine(title="Shared and required", required=True)
+
+    own_text = schema.TextLine(title="Translated", required=False)
+
+
+alsoProvides(ISharedFieldsSchema["shared_text"], ILanguageIndependentField)
+alsoProvides(ISharedFieldsSchema["shared_required"], ILanguageIndependentField)
 
 
 class TestTranslationInfo(unittest.TestCase):
@@ -345,6 +367,131 @@ class TestCreateContentsAsTranslations(unittest.TestCase):
         self.assertEqual("Document", response.json().get("@type"))
         self.assertEqual("mydocument", response.json().get("id"))
         self.assertEqual("My Document DE", response.json().get("title"))
+
+
+class TestCreateTranslationsWithLanguageIndependentFields(unittest.TestCase):
+    """A translation created over REST gets its source's language-independent
+    fields, as one created by plone.app.multilingual's own add form does: the
+    source's values, whatever the request sends for them."""
+
+    layer = PLONE_RESTAPI_DX_PAM_FUNCTIONAL_TESTING
+
+    def setUp(self):
+        if not HAS_MULTILINGUAL:
+            return self.skipTest("The plone.app.multilingual is not installed")
+
+        self.portal = self.layer["portal"]
+        alsoProvides(self.layer["request"], IPloneAppMultilingualInstalled)
+        login(self.portal, SITE_OWNER_NAME)
+
+        fti = DexterityFTI("SharedDocument")
+        self.portal.portal_types._setObject("SharedDocument", fti)
+        fti.klass = "plone.dexterity.content.Item"
+        fti.schema = "plone.restapi.tests.test_translations.ISharedFieldsSchema"
+
+        # File's own field, marked the way a site marks it language independent.
+        alsoProvides(IFile["file"], ILanguageIndependentField)
+        self.addCleanup(noLongerProvides, IFile["file"], ILanguageIndependentField)
+
+        self.es_document = createContentInContainer(
+            self.portal["es"],
+            "SharedDocument",
+            title="Documento",
+            shared_text="Shared",
+            shared_required="Required",
+            own_text="Propio",
+        )
+        self.es_file = createContentInContainer(
+            self.portal["es"],
+            "File",
+            title="Informe",
+            file=NamedBlobFile(
+                data=b"%PDF-1.4 the report",
+                filename="report.pdf",
+                contentType="application/pdf",
+            ),
+        )
+        transaction.commit()
+
+    def post_translation(self, source, **data):
+        response = requests.post(
+            f"{self.portal.absolute_url()}/de",
+            headers={"Accept": "application/json"},
+            auth=(SITE_OWNER_NAME, SITE_OWNER_PASSWORD),
+            json={
+                "@type": source.portal_type,
+                "title": "Übersetzung",
+                "translation_of": source.UID(),
+                "language": "de",
+                **data,
+            },
+        )
+        transaction.commit()
+        return response
+
+    def translation_of(self, source):
+        return ITranslationManager(source).get_translation("de")
+
+    def download(self, obj):
+        return requests.get(
+            f"{obj.absolute_url()}/@@download/file",
+            auth=(SITE_OWNER_NAME, SITE_OWNER_PASSWORD),
+        )
+
+    def test_required_language_independent_field_left_out_is_created(self):
+        response = self.post_translation(self.es_document)
+
+        self.assertEqual(201, response.status_code, response.text)
+
+    def test_language_independent_fields_come_from_the_source(self):
+        self.post_translation(self.es_document)
+
+        translation = self.translation_of(self.es_document)
+        self.assertIsNotNone(translation)
+        self.assertEqual("Shared", translation.shared_text)
+        self.assertEqual("Required", translation.shared_required)
+        # A field that isn't language independent is not copied.
+        self.assertIsNone(translation.own_text)
+
+    def test_posted_values_for_language_independent_fields_do_not_win(self):
+        response = self.post_translation(
+            self.es_document,
+            shared_text="Anders",
+            shared_required="Anders",
+            own_text="Eigen",
+        )
+
+        self.assertEqual(201, response.status_code, response.text)
+        translation = self.translation_of(self.es_document)
+        self.assertEqual("Shared", translation.shared_text)
+        self.assertEqual("Required", translation.shared_required)
+        self.assertEqual("Eigen", translation.own_text)
+
+    def test_translated_file_shares_the_source_file(self):
+        response = self.post_translation(self.es_file)
+
+        self.assertEqual(201, response.status_code, response.text)
+        translation = self.translation_of(self.es_file)
+        # The same file object, so its blob is stored once.
+        self.assertEqual(self.es_file.file._p_oid, translation.file._p_oid)
+        download = self.download(translation)
+        self.assertEqual(200, download.status_code)
+        self.assertEqual(b"%PDF-1.4 the report", download.content)
+
+    def test_posting_the_source_file_as_serialized_keeps_the_source_file(self):
+        # What a client gets from GET on the source, posted back unchanged.
+        serialized = requests.get(
+            self.es_file.absolute_url(),
+            headers={"Accept": "application/json"},
+            auth=(SITE_OWNER_NAME, SITE_OWNER_PASSWORD),
+        ).json()["file"]
+
+        response = self.post_translation(self.es_file, file=serialized)
+
+        self.assertEqual(201, response.status_code, response.text)
+        translation = self.translation_of(self.es_file)
+        self.assertEqual(self.es_file.file._p_oid, translation.file._p_oid)
+        self.assertEqual(200, self.download(translation).status_code)
 
 
 class TestTranslationLocator(unittest.TestCase):
