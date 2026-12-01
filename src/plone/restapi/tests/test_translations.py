@@ -1,5 +1,4 @@
 from plone import api
-from plone.app.contenttypes.interfaces import IFile
 from plone.app.multilingual.dx.interfaces import ILanguageIndependentField
 from plone.app.multilingual.interfaces import IPloneAppMultilingualInstalled
 from plone.app.multilingual.interfaces import ITranslationManager
@@ -390,8 +389,9 @@ class TestCreateTranslationsWithLanguageIndependentFields(unittest.TestCase):
         fti.schema = "plone.restapi.tests.test_translations.ISharedFieldsSchema"
 
         # File's own field, marked the way a site marks it language independent.
-        alsoProvides(IFile["file"], ILanguageIndependentField)
-        self.addCleanup(noLongerProvides, IFile["file"], ILanguageIndependentField)
+        file_field = self.portal.portal_types["File"].lookupSchema()["file"]
+        alsoProvides(file_field, ILanguageIndependentField)
+        self.addCleanup(noLongerProvides, file_field, ILanguageIndependentField)
 
         self.es_document = createContentInContainer(
             self.portal["es"],
