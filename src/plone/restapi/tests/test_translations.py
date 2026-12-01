@@ -387,6 +387,7 @@ class TestCreateTranslationsWithLanguageIndependentFields(unittest.TestCase):
         self.portal.portal_types._setObject("SharedDocument", fti)
         fti.klass = "plone.dexterity.content.Item"
         fti.schema = "plone.restapi.tests.test_translations.ISharedFieldsSchema"
+        fti.behaviors = ("plone.translatable",)
 
         # File's own field, marked the way a site marks it language independent.
         file_field = self.portal.portal_types["File"].lookupSchema()["file"]
