@@ -1,7 +1,9 @@
 from AccessControl import getSecurityManager
 from Acquisition import aq_base
 from Acquisition.interfaces import IAcquirer
+from plone.dexterity.utils import iterSchemata
 from plone.restapi import HAS_MULTILINGUAL
+from plone.restapi.bbb import ILanguage
 from plone.restapi.bbb import safe_hasattr
 from plone.restapi.deserializer import json_body
 from plone.restapi.exceptions import DeserializationError
@@ -15,14 +17,18 @@ from Products.CMFCore.utils import getToolByName
 from zExceptions import BadRequest
 from zExceptions import Unauthorized
 from zope.component import getMultiAdapter
+from zope.component import queryAdapter
 from zope.component import queryMultiAdapter
 from zope.event import notify
 from zope.interface import alsoProvides
 from zope.lifecycleevent import ObjectCreatedEvent
+from zope.schema import getFields
 
 import plone.protect.interfaces
 
 if HAS_MULTILINGUAL:
+    from plone.app.multilingual.dx.interfaces import ILanguageIndependentField
+    from plone.app.multilingual.interfaces import ILanguageIndependentFieldsManager
     from plone.app.multilingual.interfaces import IPloneAppMultilingualInstalled
     from plone.app.multilingual.interfaces import ITranslationManager
 
@@ -54,6 +60,15 @@ class FolderPost(Service):
             msg = "Setting UID of an object requires Manage Portal permission"
             return dict(error=dict(type="Forbidden", message=msg))
 
+        translation_source = None
+        if (
+            HAS_MULTILINGUAL
+            and IPloneAppMultilingualInstalled.providedBy(self.request)
+            and translation_of
+            and language
+        ):
+            translation_source = self.get_object(translation_of)
+
         try:
             obj = create(self.context, type_, id_=id_, title=title)
         except Unauthorized as exc:
@@ -78,8 +93,14 @@ class FolderPost(Service):
                 error=dict(message=f"Cannot deserialize type {obj.portal_type}")
             )
 
+        deserializer_kwargs = {}
+        if translation_source is not None:
+            deserializer_kwargs["data"] = self.copy_language_independent_fields(
+                translation_source, obj, language, data
+            )
+
         try:
-            deserializer(validate_all=True, create=True)
+            deserializer(validate_all=True, create=True, **deserializer_kwargs)
         except DeserializationError as e:
             self.request.response.setStatus(400)
             return dict(error=dict(type="DeserializationError", message=str(e)))
@@ -96,16 +117,9 @@ class FolderPost(Service):
         obj = add(self.context, obj, rename=not bool(id_))
 
         # Link translation given the translation_of property
-        if (
-            HAS_MULTILINGUAL
-            and IPloneAppMultilingualInstalled.providedBy(self.request)
-            and translation_of
-            and language
-        ):
-            source = self.get_object(translation_of)
-            if source:
-                manager = ITranslationManager(source)
-                manager.register_translation(language, obj)
+        if translation_source:
+            manager = ITranslationManager(translation_source)
+            manager.register_translation(language, obj)
 
         self.request.response.setStatus(201)
         self.request.response.setHeader("Location", obj.absolute_url())
@@ -120,6 +134,31 @@ class FolderPost(Service):
         serialized_obj["@id"] = obj.absolute_url()
 
         return serialized_obj
+
+    def copy_language_independent_fields(self, source, obj, language, data):
+        """Give a new translation its source's language-independent fields, as
+        plone.app.multilingual's own translation add form does, and return the
+        request data without them, so the source's values always win.
+
+        They are copied before the data is deserialized, so a required one the
+        request leaves out still validates.
+        """
+        manager = queryAdapter(source, ILanguageIndependentFieldsManager)
+        if manager is None or not manager.has_independent_fields():
+            return data
+
+        # copy_fields reads the translation's language (to point relations at
+        # their translations), and the new object has none yet.
+        ILanguage(obj).set_language(language)
+        manager.copy_fields(obj)
+
+        independent = {
+            name
+            for schema in iterSchemata(obj)
+            for name, field in getFields(schema).items()
+            if ILanguageIndependentField.providedBy(field)
+        }
+        return {key: value for key, value in data.items() if key not in independent}
 
     def get_object(self, key):
         portal = getMultiAdapter(
