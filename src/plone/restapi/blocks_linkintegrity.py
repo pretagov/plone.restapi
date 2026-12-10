@@ -6,6 +6,7 @@ from plone.restapi.blocks import LEGACY_PLATE_BLOCK_TYPE
 from plone.restapi.blocks import PLATE_BLOCK_TYPE
 from plone.restapi.blocks import visit_blocks
 from plone.restapi.deserializer.blocks import iterate_children
+from plone.restapi.deserializer.blocks import ResolveUIDDeserializerBase
 from plone.restapi.interfaces import IBlockFieldLinkIntegrityRetriever
 from zope.component import adapter
 from zope.interface import implementer
@@ -120,7 +121,13 @@ class LegacyPlateBlockLinksRetriever(PlateBlockLinksRetriever):
 @adapter(IBlocks, IBrowserRequest)
 @implementer(IBlockFieldLinkIntegrityRetriever)
 class GenericBlockLinksRetriever:
-    """Retrieves links from the url and href fields of any block"""
+    """Retrieves the internal links anywhere in any block.
+
+    It reads a block the way the resolveuid deserializer writes it
+    (``ResolveUIDDeserializerBase``): a ``url``, ``href`` or
+    ``preview_image`` string, an object's ``@id`` and a ``URL`` value, at
+    any depth. So a link is found whatever the field holding it is called,
+    in rich text of any block, and in items a block keeps in a list."""
 
     order = 1
     block_type = None
@@ -133,12 +140,25 @@ class GenericBlockLinksRetriever:
         """
         Returns a list of internal links
         """
-        links = []
-        for field in ["url", "href", "preview_image"]:
-            value = block.get(field, "")
-            for url in get_urls_from_value(value):
-                links.append(url)
-        return links
+        return [link for link in _links(block) if "resolveuid" in link]
+
+
+def _links(data, field=None):
+    """Every link in ``data``, where the resolveuid deserializer converts
+    one."""
+    if isinstance(data, str):
+        if field in ResolveUIDDeserializerBase.fields:
+            yield data
+    elif isinstance(data, list):
+        for value in data:
+            yield from _links(value, field)
+    elif isinstance(data, dict):
+        if data.get("@type") == "URL" and isinstance(data.get("value"), str):
+            yield data["value"]
+        elif isinstance(data.get("@id"), str):
+            yield data["@id"]
+        for key, value in data.items():
+            yield from _links(value, key)
 
 
 def get_urls_from_value(value):
