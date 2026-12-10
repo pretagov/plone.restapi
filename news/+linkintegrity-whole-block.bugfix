@@ -1,0 +1,1 @@
+Link integrity finds a block's internal links wherever the resolveuid deserializer writes them: a link field of any name, rich text in any block, and items a block keeps in a list. Before, only the top-level `url`, `href` and `preview_image` fields of a block not of the `slate` type were checked, so an item still used by other pages could be deleted with no warning. @djay

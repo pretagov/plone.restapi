@@ -181,6 +181,92 @@ class TestBlocksLinkintegrity(TestCase):
         self.assertEqual(len(value), 1)
         self.assertIn(f"../resolveuid/{uid}", value)
 
+    def test_links_retriever_finds_an_object_link_in_a_field_of_any_name(self):
+        uid = IUUID(self.doc2)
+        blocks = {"111": {"@type": "foo", "image": {"@id": f"../resolveuid/{uid}"}}}
+        self.portal.doc1.blocks = blocks
+
+        self.assertEqual(self.retrieve_links(blocks), {f"../resolveuid/{uid}"})
+
+    def test_links_retriever_finds_a_link_at_any_depth(self):
+        uid = IUUID(self.doc2)
+        blocks = {
+            "111": {
+                "@type": "foo",
+                "settings": {"cta": {"href": f"../resolveuid/{uid}"}},
+            }
+        }
+        self.portal.doc1.blocks = blocks
+
+        self.assertEqual(self.retrieve_links(blocks), {f"../resolveuid/{uid}"})
+
+    def test_links_retriever_finds_a_link_in_rich_text_of_a_block_not_slate(self):
+        uid = IUUID(self.doc2)
+        blocks = {
+            "111": {
+                "@type": "hero",
+                "intro": [
+                    {
+                        "type": "p",
+                        "children": [
+                            {
+                                "type": "link",
+                                "data": {"url": f"../resolveuid/{uid}"},
+                                "children": [{"text": "the report"}],
+                            }
+                        ],
+                    }
+                ],
+            }
+        }
+        self.portal.doc1.blocks = blocks
+
+        self.assertEqual(self.retrieve_links(blocks), {f"../resolveuid/{uid}"})
+
+    def test_links_retriever_finds_a_link_in_items_stored_as_a_list(self):
+        # e.g. a form's questions or a table's rows: items Plone never
+        # visits as blocks.
+        uid = IUUID(self.doc2)
+        blocks = {
+            "111": {
+                "@type": "foo",
+                "subblocks": [
+                    {"field_id": "a", "label": "A"},
+                    {"field_id": "b", "image": [{"@id": f"../resolveuid/{uid}"}]},
+                ],
+            }
+        }
+        self.portal.doc1.blocks = blocks
+
+        self.assertEqual(self.retrieve_links(blocks), {f"../resolveuid/{uid}"})
+
+    def test_links_retriever_finds_a_url_value(self):
+        uid = IUUID(self.doc2)
+        blocks = {
+            "111": {
+                "@type": "foo",
+                "target": {"@type": "URL", "value": f"../resolveuid/{uid}"},
+            }
+        }
+        self.portal.doc1.blocks = blocks
+
+        self.assertEqual(self.retrieve_links(blocks), {f"../resolveuid/{uid}"})
+
+    def test_links_retriever_reads_links_as_the_deserializer_writes_them(self):
+        # Only where the resolveuid deserializer converts a link: a url,
+        # href or preview_image string, an @id or a URL value. Words that
+        # mention resolveuid are not a link.
+        uid = IUUID(self.doc2)
+        blocks = {
+            "111": {
+                "@type": "foo",
+                "title": f"Paste ../resolveuid/{uid} to link",
+            }
+        }
+        self.portal.doc1.blocks = blocks
+
+        self.assertEqual(self.retrieve_links(blocks), set())
+
     def test_links_retriever_return_internal_links_in_text_block_once(self):
         uid = IUUID(self.doc2)
         blocks = {
@@ -653,6 +739,32 @@ class TestLinkintegrityForBlocks(TestCase):
         transaction.commit()
         back_references = self.get_back_references(self.doc2)
         self.assertEqual(len(back_references), 0)
+
+    def test_delete_warns_of_a_link_in_a_field_of_any_name(self):
+        response = self.api_session.patch(
+            "/doc-1",
+            json={
+                "blocks": {
+                    "uuid1": {
+                        "@type": "foo",
+                        "subblocks": [
+                            {
+                                "field_id": "a",
+                                "image": {"@id": self.doc2.absolute_url()},
+                            }
+                        ],
+                    }
+                }
+            },
+        )
+        transaction.commit()
+        self.assertEqual(response.status_code, 204)
+
+        self.assertEqual(self.get_back_references(self.doc2), [self.doc1])
+        links_info = self.doc2.restrictedTraverse("@@delete_confirmation_info")
+        breaches = links_info.get_breaches()
+        self.assertEqual(len(breaches), 1)
+        self.assertEqual(breaches[0]["sources"][0]["uid"], IUUID(self.doc1))
 
     def test_delete_confirm_info_return_right_values(self):
         uid = IUUID(self.doc2)
